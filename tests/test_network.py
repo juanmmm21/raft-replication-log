@@ -110,12 +110,21 @@ def test_elects_one_leader_and_replicates(cluster3: LocalCluster) -> None:
 
 
 def test_follower_rejects_proposals_with_leader_hint(cluster3: LocalCluster) -> None:
-    leader = cluster3.leader()
-    cluster3.replicate(b"warm-up")  # todos conocen ya al líder
-    follower = next(n for n in cluster3.ids if n != leader)
-    with pytest.raises(NotLeaderError) as info:
-        cluster3.nodes[follower].submit(b"x")
-    assert info.value.known_leader == leader
+    deadline = time.monotonic() + DEADLINE
+    while time.monotonic() < deadline:
+        leader = cluster3.leader()
+        follower = cluster3.nodes[next(n for n in cluster3.ids if n != leader)]
+        # El lock impide que el seguidor olvide al líder entre la espera y la propuesta.
+        with follower.lock:
+            # Con la máquina cargada puede haber otra elección mientras se espera:
+            # el plazo es corto para volver a mirar quién es el líder.
+            if not follower.wait_for(lambda n, expected=leader: n.leader_id == expected, 0.5):
+                continue
+            with pytest.raises(NotLeaderError) as info:
+                follower.submit(b"x")
+        assert info.value.known_leader == leader
+        return
+    raise AssertionError("el seguidor no llegó a conocer al líder a tiempo")
 
 
 def test_leader_crash_failover_and_restart_from_disk(cluster3: LocalCluster) -> None:
